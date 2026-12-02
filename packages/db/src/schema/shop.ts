@@ -34,6 +34,11 @@ export const productCategory = pgEnum("product_category", ["camilan", "minuman"]
 export const productUnit = pgEnum("product_unit", ["porsi", "kotak", "cup"]);
 export const batchStatus = pgEnum("batch_status", ["draft", "open", "closed", "archived"]);
 export const fulfillmentMethod = pgEnum("fulfillment_method", ["pickup", "delivery"]);
+/**
+ * Where an order was taken: storefront checkout, the admin manual order form, or the
+ * Kasir (POS) screen, where goods are paid and handed over on the spot.
+ */
+export const orderChannel = pgEnum("order_channel", ["checkout", "manual", "kasir"]);
 /** Payment state of an order, driven by payment attempts. */
 export const paymentStatus = pgEnum("payment_status", ["unpaid", "review", "paid"]);
 /**
@@ -247,6 +252,7 @@ export const order = pgTable(
       .notNull()
       .unique()
       .default(sql`replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')`),
+    channel: orderChannel("channel").notNull().default("checkout"),
     method: fulfillmentMethod("method").notNull(),
     pickupSlotId: text("pickup_slot_id").references(() => pickupSlot.id, {
       onDelete: "set null",
@@ -286,6 +292,7 @@ export const order = pgTable(
     index("order_batch_idx").on(table.batchId),
     index("order_payment_status_idx").on(table.paymentStatus),
     index("order_fulfillment_status_idx").on(table.fulfillmentStatus),
+    index("order_channel_created_idx").on(table.channel, table.createdAt),
   ],
 );
 

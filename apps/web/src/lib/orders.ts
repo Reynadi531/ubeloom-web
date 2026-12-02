@@ -5,12 +5,14 @@
 
 export type {
   FulfillmentMethod,
+  OrderChannel,
   FulfillmentStatus,
   PaymentAttemptStatus,
   PaymentStatus,
 } from "@web-kwu/shop/rules";
 export {
   canTransition,
+  channelLabels,
   fulfillmentStatusLabels,
   fulfillmentTransitions,
   methodLabels,

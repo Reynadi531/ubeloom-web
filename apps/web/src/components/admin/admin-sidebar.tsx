@@ -8,6 +8,7 @@ import {
   Package,
   ReceiptText,
   Settings,
+  Store,
   Ticket,
   TicketPercent,
   X,
@@ -28,6 +29,7 @@ interface NavItem {
 const navItems: NavItem[] = [
   { label: "Ringkasan", icon: LayoutDashboard, to: "/dashboard", exact: true },
   { label: "Pesanan", icon: ReceiptText, to: "/dashboard/pesanan" },
+  { label: "Kasir", icon: Store, to: "/dashboard/kasir" },
   { label: "Verifikasi bayar", icon: BadgeCheck, to: "/dashboard/verifikasi-bayar" },
   { label: "Produksi & kirim", icon: Package, to: "/dashboard/produksi-kirim" },
   { label: "Batch & produk", icon: CalendarDays, to: "/dashboard/batch-produk" },

@@ -88,6 +88,8 @@ export const getFulfillmentBoard = createServerFn({ method: "GET" })
     }
 
     const notCancelled = ne(order.fulfillmentStatus, "cancelled");
+    // Kasir sales are paid and handed over at the counter: nothing left to produce or ship.
+    const notKasir = ne(order.channel, "kasir");
     const isPaid = eq(order.paymentStatus, "paid");
     const count = (condition: ReturnType<typeof sql>) =>
       sql<number>`count(*) filter (where ${condition})`.mapWith(Number);
@@ -114,7 +116,7 @@ export const getFulfillmentBoard = createServerFn({ method: "GET" })
             ),
           })
           .from(order)
-          .where(eq(order.batchId, current.id)),
+          .where(and(eq(order.batchId, current.id), notKasir)),
         db
           .select({ pendingProofs: sql<number>`count(*)`.mapWith(Number) })
           .from(paymentAttempt)
@@ -135,6 +137,7 @@ export const getFulfillmentBoard = createServerFn({ method: "GET" })
         db.query.order.findMany({
           where: {
             batchId: current.id,
+            channel: { ne: "kasir" },
             ...(data.method ? { method: data.method } : {}),
             ...statusWhere(data.status),
           },
@@ -184,7 +187,7 @@ export const getFulfillmentBoard = createServerFn({ method: "GET" })
           .innerJoin(order, eq(order.id, orderItem.orderId))
           .leftJoin(pickupSlot, eq(pickupSlot.id, order.pickupSlotId))
           .leftJoin(deliveryZone, eq(deliveryZone.id, order.deliveryZoneId))
-          .where(and(eq(order.batchId, current.id), isPaid, notCancelled))
+          .where(and(eq(order.batchId, current.id), isPaid, notCancelled, notKasir))
           .groupBy(
             orderItem.productName,
             order.method,

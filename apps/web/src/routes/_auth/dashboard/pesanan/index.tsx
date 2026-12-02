@@ -11,6 +11,7 @@ import {
   type OrderListFilters,
   type OrderListRow,
   exportOrdersCsv,
+  getOrderProofUrl,
   listOrders,
   orderListFiltersSchema,
   orderTabs,
@@ -18,7 +19,9 @@ import {
 import { formatRupiah } from "@/lib/format";
 import {
   type FulfillmentMethod,
+  type OrderChannel,
   type PaymentStatus,
+  channelLabels,
   fulfillmentStatusLabels,
   methodLabels,
   paymentStatusLabels,
@@ -45,6 +48,8 @@ const batchStatusLabels = {
 
 const paymentEntries = Object.entries(paymentStatusLabels) as [PaymentStatus, string][];
 const methodEntries = Object.entries(methodLabels) as [FulfillmentMethod, string][];
+const channelEntries = Object.entries(channelLabels) as [OrderChannel, string][];
+const channelOptions = [ALL, ...channelEntries.map(([, label]) => label)];
 const paymentOptions = [ALL, ...paymentEntries.map(([, label]) => label)];
 const methodOptions = [ALL, ...methodEntries.map(([, label]) => label)];
 
@@ -174,7 +179,7 @@ function OrdersComponent() {
         ))}
       </div>
 
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
         <FilterSelect
           label="Batch"
           options={batchOptions}
@@ -184,6 +189,14 @@ function OrdersComponent() {
               batch: data.batches.find((candidate) => candidate.name === name)?.id,
               date: undefined,
             })
+          }
+        />
+        <FilterSelect
+          label="Sumber"
+          options={channelOptions}
+          value={search.channel ? channelLabels[search.channel] : ALL}
+          onChange={(label) =>
+            setFilters({ channel: channelEntries.find(([, value]) => value === label)?.[0] })
           }
         />
         <FilterSelect
@@ -255,14 +268,17 @@ function OrdersComponent() {
                           aria-pressed={selected}
                           className="flex flex-col gap-[5px] text-left outline-none focus-visible:underline"
                         >
-                          <span className="font-data text-xs font-bold text-deep-ube">
-                            {order.invoiceNumber}
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-data text-xs font-bold text-deep-ube">
+                              {order.invoiceNumber}
+                            </span>
+                            <ChannelBadge channel={order.channel} />
                           </span>
                           <span className="text-xs text-plum">{order.customerName}</span>
                         </button>
                       </td>
                       <td className="text-[13px] font-bold text-ink">
-                        {methodLabels[order.method]}
+                        {order.channel === "kasir" ? "Kasir" : methodLabels[order.method]}
                       </td>
                       <td
                         className={`text-xs font-bold ${order.paymentStatus === "paid" ? "text-deep-ube" : "text-plum"}`}
@@ -341,6 +357,47 @@ function OrdersComponent() {
   );
 }
 
+const channelDescriptions: Record<OrderChannel, string> = {
+  checkout: "Web · checkout pelanggan",
+  manual: "Manual · dicatat admin",
+  kasir: "Kasir · dibayar & diserahkan langsung",
+};
+
+const channelBadgeClassNames: Record<OrderChannel, string> = {
+  checkout: "bg-lilac text-deep-ube",
+  manual: "bg-vanilla text-plum ring-1 ring-ube-line",
+  kasir: "bg-ube-gold text-ink",
+};
+
+/** Source tag so Kasir and manual entries never read as storefront orders. */
+function ChannelBadge({ channel }: { channel: OrderChannel }) {
+  return (
+    <span
+      className={`rounded px-1.5 py-0.5 text-[11px]/none font-extrabold tracking-[0.4px] uppercase ${channelBadgeClassNames[channel]}`}
+    >
+      {channelLabels[channel]}
+    </span>
+  );
+}
+
+/** Opens the order's newest payment proof through a short-lived presigned link. */
+async function openProof(orderId: string) {
+  // Open the tab inside the click so popup blockers allow it, then point it at the proof.
+  const tab = window.open("", "_blank");
+  try {
+    const { url } = await getOrderProofUrl({ data: { orderId } });
+    if (tab) {
+      tab.opener = null;
+      tab.location.href = url;
+    } else {
+      window.location.href = url;
+    }
+  } catch (error) {
+    tab?.close();
+    toast.error(serverErrorMessage(error));
+  }
+}
+
 /** Copies the customer's private invoice link, e.g. to resend it over WhatsApp. */
 async function copyInvoiceLink(token: string) {
   const url = new URL(`/invoice/${token}`, window.location.origin).toString();
@@ -360,9 +417,21 @@ function SelectedOrder({ order }: { order: OrderListRow }) {
   const paymentLabel = paymentStatusLabels[order.paymentStatus];
   const statusLabel = fulfillmentStatusLabels[order.fulfillmentStatus];
   const details: { label: string; value: string }[] = [
-    { label: "Pelanggan", value: `${order.customerName} · ${order.customerPhone}` },
+    {
+      label: "Pelanggan",
+      value: [order.customerName, order.customerPhone].filter(Boolean).join(" · "),
+    },
     { label: "Tujuan", value: order.destination },
-    { label: delivery ? "Jendela kirim" : "Jendela ambil", value: order.schedule },
+    { label: "Sumber pesanan", value: channelDescriptions[order.channel] },
+    {
+      label:
+        order.channel === "kasir"
+          ? "Waktu transaksi"
+          : delivery
+            ? "Jendela kirim"
+            : "Jendela ambil",
+      value: order.schedule,
+    },
     { label: "Isi pesanan", value: order.itemsSummary || "—" },
     {
       label: "Subtotal + ongkir",
@@ -389,7 +458,7 @@ function SelectedOrder({ order }: { order: OrderListRow }) {
       className="flex flex-col gap-3.5 rounded-xl bg-vanilla p-5"
     >
       <p className="font-data text-xs font-extrabold whitespace-pre text-deep-ube">
-        {`PESANAN TERPILIH  /  ${methodLabels[order.method].toUpperCase()}`}
+        {`PESANAN TERPILIH  /  ${channelLabels[order.channel].toUpperCase()}  /  ${(order.channel === "kasir" ? "Langsung" : methodLabels[order.method]).toUpperCase()}`}
       </p>
       <h2 id="selected-order-invoice" className="font-data text-sm font-bold break-all text-ink">
         {order.invoiceNumber}
@@ -407,13 +476,26 @@ function SelectedOrder({ order }: { order: OrderListRow }) {
         ))}
       </dl>
       <div className="flex flex-wrap items-center gap-2.5">
-        {/* Payment review and fulfillment status each live on their own admin page. */}
-        <Link
-          to={paid ? "/dashboard/produksi-kirim" : "/dashboard/verifikasi-bayar"}
-          className="w-fit rounded-full bg-deep-ube px-[17px] py-3 text-sm/none font-bold whitespace-pre text-vanilla transition-colors hover:bg-ube-pop"
-        >
-          {"Buka detail & status  →"}
-        </Link>
+        {/* Payment review and fulfillment status each live on their own admin page.
+            Kasir sales are already paid and handed over, so neither applies. */}
+        {order.channel !== "kasir" && (
+          <Link
+            to={paid ? "/dashboard/produksi-kirim" : "/dashboard/verifikasi-bayar"}
+            className="w-fit rounded-full bg-deep-ube px-[17px] py-3 text-sm/none font-bold whitespace-pre text-vanilla transition-colors hover:bg-ube-pop"
+          >
+            {"Buka detail & status  →"}
+          </Link>
+        )}
+        {order.hasProof && (
+          <button
+            type="button"
+            onClick={() => openProof(order.id)}
+            className="inline-flex w-fit items-center gap-1.5 rounded-full border border-deep-ube px-[15px] py-[11px] text-sm/none font-bold text-deep-ube transition-colors hover:bg-white"
+          >
+            Lihat bukti bayar
+            <ArrowUpRight aria-hidden className="size-3.5" />
+          </button>
+        )}
         <Link
           to="/dashboard/pesanan/invoice"
           search={{ orderId: order.id }}

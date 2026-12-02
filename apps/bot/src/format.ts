@@ -2,6 +2,7 @@
 import {
   type FulfillmentStatus,
   type PaymentStatus,
+  channelLabels,
   fulfillmentStatusLabels,
   paymentChecklist,
   paymentStatusLabels,
@@ -32,6 +33,7 @@ export type OrderRow = {
   invoiceNumber: string;
   customerName: string;
   customerPhone: string;
+  channel: "checkout" | "manual" | "kasir";
   method: "pickup" | "delivery";
   deliveryArea: string | null;
   address: string | null;
@@ -105,17 +107,19 @@ export function orderMessage(
 ) {
   const e = escapeHtml;
   const schedule =
-    row.method === "pickup"
-      ? `🏪 Ambil sendiri${row.pickupSlot ? ` · ${formatDateTime(row.pickupSlot.startsAt)}` : ""}`
-      : `🛵 Antar${row.deliveryArea ? ` · ${e(row.deliveryArea)}` : ""}${
-          row.deliveryZone ? ` · ${formatDateTime(row.deliveryZone.windowStartsAt)}` : ""
-        }`;
+    row.channel === "kasir"
+      ? "🧾 Penjualan kasir · diserahkan langsung"
+      : row.method === "pickup"
+        ? `🏪 Ambil sendiri${row.pickupSlot ? ` · ${formatDateTime(row.pickupSlot.startsAt)}` : ""}`
+        : `🛵 Antar${row.deliveryArea ? ` · ${e(row.deliveryArea)}` : ""}${
+            row.deliveryZone ? ` · ${formatDateTime(row.deliveryZone.windowStartsAt)}` : ""
+          }`;
   const items = row.items.map(
     (item) => `• ${item.quantity}× ${e(item.productName)} — ${formatRupiah(item.lineTotal)}`,
   );
 
   return [
-    `${title}${row.createdById ? " (manual)" : ""}`,
+    `${title}${row.channel === "manual" ? ` (${channelLabels.manual.toLowerCase()})` : ""}`,
     ...details,
     `<code>${e(row.invoiceNumber)}</code> · ${e(row.batch.name)}`,
     "",

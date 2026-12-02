@@ -16,6 +16,7 @@ import { getCurrentBatch, resolveBatch } from "@/lib/batches.server";
 import {
   formatDayMonth,
   formatRupiah,
+  formatTime,
   formatWeekday,
   formatWindow,
   maskPhone,
@@ -25,7 +26,9 @@ import {
   CASH_PAYMENT_METHOD,
   type FulfillmentMethod,
   type FulfillmentStatus,
+  type OrderChannel,
   type PaymentStatus,
+  channelLabels,
   fulfillmentStatusLabels,
   generateInvoiceNumber,
   methodLabels,
@@ -34,7 +37,7 @@ import {
 } from "@/lib/orders";
 import { storeProof } from "@/lib/proof.server";
 import { getShopSettings } from "@/lib/settings.server";
-import { db } from "@/services";
+import { db, storage } from "@/services";
 
 import type { CreateOrderData, OrderListFilters, OrderTabKey } from "./orders";
 
@@ -55,6 +58,7 @@ async function loadBatchOrders(batchId: string) {
     with: {
       items: true,
       vouchers: { orderBy: { position: "asc" } },
+      paymentAttempts: { columns: { proofKey: true, proofUrl: true } },
       pickupSlot: true,
       deliveryZone: true,
     },
@@ -65,6 +69,13 @@ async function loadBatchOrders(batchId: string) {
 type LoadedOrder = Awaited<ReturnType<typeof loadBatchOrders>>[number];
 
 function scheduleOf(row: LoadedOrder) {
+  // Kasir sales are handed over at the counter; the sale time stands in for a schedule.
+  if (row.channel === "kasir") {
+    return {
+      label: `Kasir · ${formatDayMonth(row.createdAt)} · ${formatTime(row.createdAt)} WIB`,
+      date: toDateInputValue(row.createdAt),
+    };
+  }
   const window =
     row.method === "pickup"
       ? row.pickupSlot && { start: row.pickupSlot.startsAt, end: row.pickupSlot.endsAt }
@@ -82,9 +93,11 @@ function scheduleOf(row: LoadedOrder) {
 function toOrderView(row: LoadedOrder, orderBatch: BatchRow) {
   const schedule = scheduleOf(row);
   const destination =
-    row.method === "delivery"
-      ? [row.address, row.deliveryArea, row.courier].filter(Boolean).join(" · ") || "—"
-      : row.pickupSlot?.location || orderBatch.pickupLocation || PICKUP_FALLBACK;
+    row.channel === "kasir"
+      ? "Diserahkan di kasir"
+      : row.method === "delivery"
+        ? [row.address, row.deliveryArea, row.courier].filter(Boolean).join(" · ") || "—"
+        : row.pickupSlot?.location || orderBatch.pickupLocation || PICKUP_FALLBACK;
   return {
     id: row.id,
     invoiceNumber: row.invoiceNumber,
@@ -93,6 +106,7 @@ function toOrderView(row: LoadedOrder, orderBatch: BatchRow) {
     customerName: row.customerName,
     customerPhone: row.customerPhone,
     customerEmail: row.customerEmail,
+    channel: row.channel as OrderChannel,
     method: row.method as FulfillmentMethod,
     paymentStatus: row.paymentStatus as PaymentStatus,
     fulfillmentStatus: row.fulfillmentStatus as FulfillmentStatus,
@@ -115,6 +129,7 @@ function toOrderView(row: LoadedOrder, orderBatch: BatchRow) {
     vouchers: row.vouchers.map(({ code, discount }) => ({ code, discount })),
     total: row.total,
     notes: row.notes,
+    hasProof: row.paymentAttempts.some(({ proofKey, proofUrl }) => Boolean(proofKey || proofUrl)),
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -126,7 +141,8 @@ const tabMatchers: Record<OrderTabKey, (row: OrderView) => boolean> = {
   "menunggu-bayar": (row) => row.paymentStatus !== "paid" && row.fulfillmentStatus !== "cancelled",
   disiapkan: (row) =>
     ["preparing", "ready_pickup", "ready_delivery"].includes(row.fulfillmentStatus),
-  pickup: (row) => row.method === "pickup",
+  // Kasir sales are stored as pickup orders but were handed over on the spot.
+  pickup: (row) => row.method === "pickup" && row.channel !== "kasir",
   delivery: (row) => row.method === "delivery",
 };
 
@@ -141,6 +157,7 @@ function applyFilters(rows: OrderView[], filters: OrderListFilters) {
       tab(row) &&
       (!filters.payment || row.paymentStatus === filters.payment) &&
       (!filters.method || row.method === filters.method) &&
+      (!filters.channel || row.channel === filters.channel) &&
       (!filters.date || row.scheduleDate === filters.date) &&
       (!query ||
         row.invoiceNumber.toLowerCase().includes(query) ||
@@ -248,6 +265,7 @@ export async function buildOrdersCsv(
       "Nama",
       "WhatsApp",
       "Email",
+      "Sumber",
       "Metode",
       "Jadwal",
       "Tujuan",
@@ -268,6 +286,7 @@ export async function buildOrdersCsv(
       row.customerName,
       row.customerPhone,
       row.customerEmail,
+      channelLabels[row.channel],
       methodLabels[row.method],
       row.schedule,
       row.destination,
@@ -288,13 +307,14 @@ export async function buildOrdersCsv(
     };
   }
 
-  // Production sheet: units per schedule window and product, cancelled orders excluded.
+  // Production sheet: units per schedule window and product; cancelled orders and Kasir
+  // sales (sold from stock on hand) excluded.
   const totals = new Map<
     string,
     { schedule: string; method: string; product: string; quantity: number; orders: number }
   >();
   for (const row of filtered) {
-    if (row.fulfillmentStatus === "cancelled") continue;
+    if (row.fulfillmentStatus === "cancelled" || row.channel === "kasir") continue;
     for (const item of row.items) {
       const key = `${row.scheduleDate}|${row.schedule}|${row.method}|${item.productName}`;
       const entry = totals.get(key) ?? {
@@ -478,33 +498,22 @@ export async function lockOpenBatch(tx: Transaction, batchId: string) {
 }
 
 /**
- * Prices an order inside a transaction holding the batch lock: checks availability and
- * capacity, snapshots unit prices, and resolves the pickup slot, or the delivery window
- * with ongkir = area rate + courier fee (both from Pengaturan).
+ * Checks availability and capacity of each product inside a transaction holding the batch
+ * lock, and snapshots unit prices (batch override, else product price).
  */
-export async function priceOrder(
+export async function priceLines(
   tx: Transaction,
-  lockedBatch: BatchRow,
+  batchId: string,
   quantities: Map<string, number>,
-  method: FulfillmentMethod,
-  scheduleId: string,
-  delivery: { area?: string; courier?: string } = {},
 ) {
-  if (method === "pickup" ? !lockedBatch.pickupEnabled : !lockedBatch.deliveryEnabled) {
-    throw new OrderError(
-      method === "pickup"
-        ? "Ambil sendiri tidak tersedia untuk batch ini."
-        : "Delivery tidak tersedia untuk batch ini.",
-    );
-  }
   const productIds = [...quantities.keys()];
   const batchProducts = await tx.query.batchProduct.findMany({
-    where: { batchId: lockedBatch.id, productId: { in: productIds } },
+    where: { batchId, productId: { in: productIds } },
     with: { product: true },
   });
-  const ordered = await orderedQuantities(tx, lockedBatch.id, productIds);
+  const ordered = await orderedQuantities(tx, batchId, productIds);
 
-  const lines = productIds.map((productId) => {
+  return productIds.map((productId) => {
     const entry = batchProducts.find((candidate) => candidate.productId === productId);
     if (!entry || !entry.available) {
       throw new OrderError("Ada produk yang tidak tersedia di batch ini.");
@@ -529,6 +538,29 @@ export async function priceOrder(
       lineTotal: unitPrice * quantity,
     };
   });
+}
+
+/**
+ * Prices an order inside a transaction holding the batch lock: checks availability and
+ * capacity, snapshots unit prices, and resolves the pickup slot, or the delivery window
+ * with ongkir = area rate + courier fee (both from Pengaturan).
+ */
+export async function priceOrder(
+  tx: Transaction,
+  lockedBatch: BatchRow,
+  quantities: Map<string, number>,
+  method: FulfillmentMethod,
+  scheduleId: string,
+  delivery: { area?: string; courier?: string } = {},
+) {
+  if (method === "pickup" ? !lockedBatch.pickupEnabled : !lockedBatch.deliveryEnabled) {
+    throw new OrderError(
+      method === "pickup"
+        ? "Ambil sendiri tidak tersedia untuk batch ini."
+        : "Delivery tidak tersedia untuk batch ini.",
+    );
+  }
+  const lines = await priceLines(tx, lockedBatch.id, quantities);
 
   if (method === "pickup") {
     const [slot] = await tx
@@ -628,6 +660,7 @@ export async function insertManualOrder(data: CreateOrderData, actorId: string) 
             deliveryArea,
             address: data.method === "delivery" ? data.address : null,
             courier,
+            channel: "manual",
             paymentMethod: data.paymentMethod,
             paymentStatus,
             subtotal,
@@ -688,6 +721,21 @@ export async function insertManualOrder(data: CreateOrderData, actorId: string) 
     }
   }
   throw new Error("Gagal membuat nomor invoice unik. Silakan coba lagi.");
+}
+
+/** Short-lived link to the newest payment proof of an order, for admins. */
+export async function latestProofUrl(orderId: string) {
+  const attempts = await db.query.paymentAttempt.findMany({
+    where: { orderId },
+    columns: { proofKey: true, proofUrl: true },
+    orderBy: { attempt: "desc" },
+  });
+  const latest = attempts.find(({ proofKey, proofUrl }) => proofKey || proofUrl);
+  if (!latest) throw new Error("Pesanan ini tidak punya bukti bayar.");
+  // Uploads live in the private bucket; hand the admin a presigned link.
+  return {
+    url: latest.proofKey ? await storage.presignGet(latest.proofKey) : (latest.proofUrl ?? ""),
+  };
 }
 
 /** Attaches a stored proof to the manual order's latest payment attempt. */

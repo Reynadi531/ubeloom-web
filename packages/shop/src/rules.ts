@@ -15,6 +15,8 @@ export type FulfillmentStatus =
   | "delivered"
   | "cancelled";
 export type PaymentAttemptStatus = "pending" | "approved" | "rejected";
+/** Where an order was taken: storefront checkout, admin manual form, or the Kasir (POS). */
+export type OrderChannel = "checkout" | "manual" | "kasir";
 
 export const fulfillmentStatusValues = [
   "pending",
@@ -38,6 +40,12 @@ export const QRIS_MANUAL_PAYMENT_METHOD = "QRIS manual";
 export const AUTO_PAYMENT_EVENT = "payment_auto_approved";
 /** Order event written when gateway money arrives but cannot settle its order. */
 export const UNMATCHED_PAYMENT_EVENT = "payment_unmatched";
+
+export const channelLabels: Record<OrderChannel, string> = {
+  checkout: "Web",
+  manual: "Manual",
+  kasir: "Kasir",
+};
 
 export const methodLabels: Record<FulfillmentMethod, string> = {
   pickup: "Pickup",

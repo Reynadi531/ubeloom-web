@@ -102,7 +102,9 @@ export function createNotifier({ db, telegram, storage, chatIds, dashboardUrl }:
     ]);
 
     for (const row of orders) {
-      const message = orderMessage(row, dashboardUrl, "🛒 <b>Pesanan baru</b>");
+      const title =
+        row.channel === "kasir" ? "🧾 <b>Penjualan kasir</b>" : "🛒 <b>Pesanan baru</b>";
+      const message = orderMessage(row, dashboardUrl, title);
       for (const chatId of chatIds) {
         const key = `order:${row.id}:${chatId}`;
         if (sent.has(key)) continue;

@@ -7,6 +7,7 @@ import {
   buildOrdersCsv,
   attachProofToManualOrder,
   insertManualOrder,
+  latestProofUrl,
   listOrdersPage,
   loadManualOrderForm,
 } from "./orders.server";
@@ -33,6 +34,8 @@ export const orderListFiltersSchema = z.object({
   tab: z.enum(tabKeys).optional().catch(undefined),
   payment: z.enum(["unpaid", "review", "paid"]).optional().catch(undefined),
   method: z.enum(["pickup", "delivery"]).optional().catch(undefined),
+  /** Order source: storefront checkout, manual admin entry or Kasir. */
+  channel: z.enum(["checkout", "manual", "kasir"]).optional().catch(undefined),
   /** Schedule day in WIB, `yyyy-mm-dd`. */
   date: z
     .string()
@@ -57,6 +60,21 @@ export const phoneSchema = z
   )
   .transform((value) => value.replace(/^\+?62/, "0"));
 
+/** Product lines of an admin-entered order (manual form and Kasir). */
+export const orderItemsSchema = z
+  .array(
+    z.object({
+      productId: z.string().min(1),
+      quantity: z
+        .number()
+        .int("Jumlah item harus bilangan bulat.")
+        .min(1, "Jumlah item minimal 1.")
+        .max(999, "Jumlah item maksimal 999."),
+    }),
+  )
+  .min(1, "Tambahkan minimal satu item pesanan.")
+  .max(50, "Terlalu banyak item dalam satu pesanan.");
+
 export const createOrderSchema = z
   .object({
     batchId: z.string().min(1, "Batch tidak ditemukan."),
@@ -73,19 +91,7 @@ export const createOrderSchema = z
     deliveryArea: z.string().trim().max(80).optional(),
     /** Courier option name from Pengaturan; required on the server when any exist. */
     courier: z.string().trim().max(60).optional(),
-    items: z
-      .array(
-        z.object({
-          productId: z.string().min(1),
-          quantity: z
-            .number()
-            .int("Jumlah item harus bilangan bulat.")
-            .min(1, "Jumlah item minimal 1.")
-            .max(999, "Jumlah item maksimal 999."),
-        }),
-      )
-      .min(1, "Tambahkan minimal satu item pesanan.")
-      .max(50, "Terlalu banyak item dalam satu pesanan."),
+    items: orderItemsSchema,
     /** One of the methods from Pengaturan, or "Tunai"; checked on the server. */
     paymentMethod: z
       .string("Pilih metode pembayaran.")
@@ -148,6 +154,12 @@ export const createOrder = createServerFn({ method: "POST" })
   .middleware([requireAuthMiddleware])
   .validator(createOrderSchema)
   .handler(({ data, context }) => insertManualOrder(data, context.session.user.id));
+
+/** Presigned link to an order's newest payment proof (any status). */
+export const getOrderProofUrl = createServerFn({ method: "GET" })
+  .middleware([requireAuthMiddleware])
+  .validator(z.object({ orderId: z.string().min(1) }))
+  .handler(({ data }) => latestProofUrl(data.orderId));
 
 export const MAX_MANUAL_PROOF_BYTES = 10 * 1024 * 1024;
 

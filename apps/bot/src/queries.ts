@@ -26,6 +26,7 @@ const orderColumns = {
   invoiceNumber: true,
   customerName: true,
   customerPhone: true,
+  channel: true,
   method: true,
   deliveryArea: true,
   address: true,
